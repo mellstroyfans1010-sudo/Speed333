@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="description" content="Контроль швидкості по GPS у браузері: сигналізує голосом, коли ви довго перевищуєте заданий поріг швидкості.">
+<title>Контроль швидкості</title>
+<style>
+  :root{
+    --bg-0:#0b0d10;
+    --bg-1:#14171b;
+    --panel:#1b1f24;
+    --line: rgba(255,255,255,0.08);
+    --text-hi:#f2f4f6;
+    --text-lo:#8a92a0;
+    --amber:#f0a63a;
+    --amber-dim: rgba(240,166,58,0.15);
+    --red:#e3543f;
+    --red-dim: rgba(227,84,63,0.18);
+    --green:#3fbf7f;
+    --mono: 'JetBrains Mono', 'SF Mono', 'Courier New', monospace;
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{
+    margin:0; padding:0; height:100%;
+    background:
+      radial-gradient(ellipse at 50% -10%, #1c2128 0%, var(--bg-0) 55%);
+    color:var(--text-hi);
+    font-family:var(--sans);
+    overflow-x:hidden;
+  }
+  .wrap{
+    max-width:480px; margin:0 auto; min-height:100vh;
+    padding:20px 18px 40px;
+    display:flex; flex-direction:column; gap:16px;
+  }
+  header{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:4px 2px;
+  }
+  .brand{
+    display:flex; align-items:center; gap:10px;
+  }
+  .brand .dot{
+    width:9px;height:9px;border-radius:50%;
+    background:var(--text-lo);
+    transition:background .3s, box-shadow .3s;
+  }
+  .brand .dot.live{ background:var(--green); box-shadow:0 0 10px var(--green); }
+  .brand .dot.warn{ background:var(--amber); box-shadow:0 0 10px var(--amber); }
+  .brand .dot.alert{ background:var(--red); box-shadow:0 0 12px var(--red); animation:pulseDot 1s infinite; }
+  @keyframes pulseDot{ 50%{ opacity:.3; } }
+  .brand h1{
+    font-size:14px; letter-spacing:.06em; text-transform:uppercase;
+    font-weight:600; color:var(--text-lo); margin:0;
+  }
+  .status-chip{
+    font-family:var(--mono); font-size:11px; color:var(--text-lo);
+    border:1px solid var(--line); border-radius:20px; padding:5px 11px;
+  }
+
+  /* Speed dial */
+  .dial-card{
+    position:relative;
+    background:linear-gradient(180deg, var(--panel) 0%, #171a1f 100%);
+    border:1px solid var(--line);
+    border-radius:28px;
+    padding:36px 20px 28px;
+    display:flex; flex-direction:column; align-items:center;
+    transition: border-color .35s, box-shadow .35s;
+  }
+  .dial-card.state-warn{
+    border-color: rgba(240,166,58,0.5);
+    box-shadow: 0 0 0 1px rgba(240,166,58,0.15), 0 0 40px -12px rgba(240,166,58,0.5);
+  }
+  .dial-card.state-alert{
+    border-color: rgba(227,84,63,0.6);
+    box-shadow: 0 0 0 1px rgba(227,84,63,0.25), 0 0 55px -10px rgba(227,84,63,0.65);
+    animation: cardShake 0.6s;
+  }
+  @keyframes cardShake{
+    10%,90%{ transform:translateX(-1px); }
+    20%,80%{ transform:translateX(2px); }
+    30%,50%,70%{ transform:translateX(-3px); }
+    40%,60%{ transform:translateX(3px); }
+  }
+
+  .speed-num{
+    font-family:var(--mono);
+    font-size:88px; font-weight:700; line-height:1;
+    letter-spacing:-.02em;
+    font-variant-numeric: tabular-nums;
+    color:var(--text-hi);
+    transition:color .3s;
+  }
+  .state-warn .speed-num{ color:var(--amber); }
+  .state-alert .speed-num{ color:var(--red); }
+  .speed-unit{
+    font-size:13px; letter-spacing:.12em; text-transform:uppercase;
+    color:var(--text-lo); margin-top:2px; font-weight:600;
+  }
+
+  .threshold-line{
+    width:100%; margin-top:26px;
+    display:flex; align-items:center; gap:10px;
+  }
+  .threshold-line .bar{
+    flex:1; height:6px; border-radius:4px; background:rgba(255,255,255,0.06); position:relative; overflow:hidden;
+  }
+  .threshold-line .fill{
+    position:absolute; left:0; top:0; bottom:0; border-radius:4px;
+    background: linear-gradient(90deg, var(--green), var(--amber) 75%, var(--red));
+    transition: width .25s ease;
+  }
+  .threshold-line .mark{
+    font-family:var(--mono); font-size:11px; color:var(--text-lo); white-space:nowrap;
+  }
+
+  .timer-row{
+    margin-top:22px; width:100%;
+    display:flex; align-items:center; justify-content:center; gap:10px;
+    min-height:34px;
+  }
+  .timer-row .label{
+    font-size:12px; color:var(--text-lo); text-transform:uppercase; letter-spacing:.08em;
+  }
+  .timer-row .val{
+    font-family:var(--mono); font-size:20px; font-weight:700;
+    color:var(--text-hi);
+    font-variant-numeric: tabular-nums;
+  }
+  .state-warn .timer-row .val{ color:var(--amber); }
+  .state-alert .timer-row .val{ color:var(--red); }
+
+  /* stats grid */
+  .stats{
+    display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;
+  }
+  .stat{
+    background:var(--panel); border:1px solid var(--line); border-radius:16px;
+    padding:14px 10px; text-align:center;
+  }
+  .stat .v{
+    font-family:var(--mono); font-size:20px; font-weight:700; color:var(--text-hi);
+    font-variant-numeric: tabular-nums;
+  }
+  .stat .l{
+    font-size:10px; color:var(--text-lo); text-transform:uppercase; letter-spacing:.07em; margin-top:4px;
+  }
+
+  /* controls */
+  .controls{
+    background:var(--panel); border:1px solid var(--line); border-radius:20px;
+    padding:16px 18px; display:flex; flex-direction:column; gap:14px;
+  }
+  .ctrl-row{
+    display:flex; align-items:center; justify-content:space-between; gap:12px;
+  }
+  .ctrl-row .txt{ font-size:13px; color:var(--text-lo); }
+  .ctrl-row .inputs{ display:flex; align-items:center; gap:6px; }
+  .ctrl-row input[type=number]{
+    width:64px; background:var(--bg-1); border:1px solid var(--line); border-radius:10px;
+    color:var(--text-hi); font-family:var(--mono); font-size:16px; padding:7px 8px; text-align:center;
+  }
+  .ctrl-row input[type=number]:focus{ outline:1px solid var(--amber); }
+  .ctrl-row .u{ font-size:11px; color:var(--text-lo); }
+
+  .ctrl-row input[type=range]{
+    -webkit-appearance:none; appearance:none;
+    width:120px; height:4px; border-radius:4px;
+    background:rgba(255,255,255,0.12); outline:none;
+  }
+  .ctrl-row input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none; appearance:none;
+    width:18px; height:18px; border-radius:50%;
+    background:var(--amber); cursor:pointer;
+    box-shadow:0 0 0 3px rgba(240,166,58,0.2);
+  }
+  .ctrl-row input[type=range]::-moz-range-thumb{
+    width:18px; height:18px; border-radius:50%; border:none;
+    background:var(--amber); cursor:pointer;
+  }
+  .ctrl-row .vol-val{
+    font-family:var(--mono); font-size:12px; color:var(--text-hi);
+    width:34px; text-align:right;
+  }
+
+  .go-btn{
+    border:none; border-radius:18px; padding:16px; font-size:15px; font-weight:700;
+    letter-spacing:.02em; cursor:pointer; font-family:var(--sans);
+    background:var(--green); color:#06130c;
+    transition:transform .15s, filter .15s;
+  }
+  .go-btn:active{ transform:scale(0.98); }
+  .go-btn.stop{ background:var(--red); color:#1a0a08; }
+  .go-btn:focus-visible{ outline:2px solid var(--text-hi); outline-offset:2px; }
+
+  .msg{
+    font-size:12.5px; color:var(--text-lo); text-align:center; line-height:1.5; padding:0 6px;
+  }
+  .msg.err{ color:var(--red); }
+
+  footer{
+    text-align:center; font-size:10.5px; color:#4d535e; letter-spacing:.03em; margin-top:4px;
+  }
+
+  @media (prefers-reduced-motion: reduce){
+    .dial-card.state-alert{ animation:none; }
+    .brand .dot.alert{ animation:none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="brand">
+      <div class="dot" id="liveDot"></div>
+      <h1>Контроль швидкості</h1>
+    </div>
+    <div class="status-chip" id="gpsChip">GPS: очікування</div>
+  </header>
+
+  <div class="dial-card" id="dialCard">
+    <div class="speed-num" id="speedNum">0</div>
+    <div class="speed-unit">км/год</div>
+
+    <div class="threshold-line">
+      <div class="bar"><div class="fill" id="fillBar" style="width:0%"></div></div>
+      <div class="mark" id="threshMark">/ 100</div>
+    </div>
+
+    <div class="timer-row">
+      <div class="label" id="timerLabel">Понад поріг</div>
+      <div class="val" id="timerVal">0.0 с</div>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><div class="v" id="maxSpeed">0</div><div class="l">Макс. км/год</div></div>
+    <div class="stat"><div class="v" id="alertCount">0</div><div class="l">Спрацювань</div></div>
+    <div class="stat"><div class="v" id="tripTime">00:00</div><div class="l">Час поїздки</div></div>
+  </div>
+
+  <div class="controls">
+    <div class="ctrl-row">
+      <div class="txt">Поріг швидкості</div>
+      <div class="inputs">
+        <input type="number" id="threshInput" value="100" min="10" max="300" step="5">
+        <span class="u">км/год</span>
+      </div>
+    </div>
+    <div class="ctrl-row">
+      <div class="txt">Тривалість перевищення</div>
+      <div class="inputs">
+        <input type="number" id="durInput" value="45" min="1" max="600" step="1">
+        <span class="u">сек</span>
+      </div>
+    </div>
+    <div class="ctrl-row">
+      <div class="txt">Голосове попередження</div>
+      <div class="inputs">
+        <input type="checkbox" id="voiceToggle" checked style="width:20px;height:20px;">
+      </div>
+    </div>
+    <div class="ctrl-row">
+      <div class="txt">Гучність сигналу</div>
+      <div class="inputs">
+        <input type="range" id="volSlider" min="0" max="100" step="5" value="100">
+        <span class="vol-val" id="volVal">100%</span>
+      </div>
+    </div>
+  </div>
+
+  <button class="go-btn" id="goBtn">Почати відстеження</button>
+  <div class="msg" id="msg">Натисніть «Почати» і дозвольте доступ до геолокації — сторінка стежитиме за швидкістю по GPS. Тримайте вкладку відкритою й екран розблокованим під час поїздки.</div>
+
+  <footer>Дані GPS не зберігаються і не передаються нікуди — все працює локально в браузері. Потрібен HTTPS-сайт (або localhost) і дозвіл на геолокацію.</footer>
+</div>
+
+<script>
+(function(){
+  const speedNum = document.getElementById('speedNum');
+  const dialCard = document.getElementById('dialCard');
+  const fillBar = document.getElementById('fillBar');
+  const threshMark = document.getElementById('threshMark');
+  const timerVal = document.getElementById('timerVal');
+  const timerLabel = document.getElementById('timerLabel');
+  const maxSpeedEl = document.getElementById('maxSpeed');
+  const alertCountEl = document.getElementById('alertCount');
+  const tripTimeEl = document.getElementById('tripTime');
+  const goBtn = document.getElementById('goBtn');
+  const msg = document.getElementById('msg');
+  const gpsChip = document.getElementById('gpsChip');
+  const liveDot = document.getElementById('liveDot');
+  const threshInput = document.getElementById('threshInput');
+  const durInput = document.getElementById('durInput');
+  const voiceToggle = document.getElementById('voiceToggle');
+  const volSlider = document.getElementById('volSlider');
+  const volVal = document.getElementById('volVal');
+
+  let watchId = null;
+  let tracking = false;
+  let maxSpeed = 0;
+  let alertCount = 0;
+  let overSince = null;   // timestamp when speed first crossed threshold continuously
+  let alarmFired = false; // whether alarm already fired for this continuous over-threshold stretch
+  let tripStart = null;
+  let lastPos = null; // fallback speed calc {lat,lon,t}
+  let alarmInterval = null;
+  let uiTimer = null;
+  const ALARM_TEXT = 'Увага! Ви перевищуєте швидкість.';
+
+  // --- Гучність сигналу зберігається в localStorage браузера, тож
+  // налаштування лишається після закриття вкладки/сайту. ---
+  function loadAlarmVolume(){
+    const stored = localStorage.getItem('sg_alarm_volume');
+    return stored !== null ? parseInt(stored, 10) : 100;
+  }
+  function saveAlarmVolume(v){
+    localStorage.setItem('sg_alarm_volume', String(v));
+  }
+  volSlider.value = loadAlarmVolume();
+  volVal.textContent = volSlider.value + '%';
+  volSlider.addEventListener('input', ()=>{
+    volVal.textContent = volSlider.value + '%';
+    saveAlarmVolume(parseInt(volSlider.value, 10));
+  });
+
+  // Список голосів браузер вантажить асинхронно — на першому виклику
+  // getVoices() може повернути порожній масив. Тримаємо його в кеші й
+  // оновлюємо, коли браузер повідомить, що голоси готові.
+  let cachedVoices = [];
+  function refreshVoices(){
+    try{ cachedVoices = window.speechSynthesis.getVoices() || []; }catch(e){}
+  }
+  refreshVoices();
+  if('speechSynthesis' in window){
+    window.speechSynthesis.onvoiceschanged = refreshVoices;
+  }
+
+  function pickFemaleVoice(){
+    if(!cachedVoices.length) refreshVoices();
+    const uk = cachedVoices.filter(v => v.lang && v.lang.toLowerCase().startsWith('uk'));
+    const female = uk.find(v => /female/i.test(v.name));
+    // Якщо українського голосу в системі немає, краще взяти будь-який
+    // наявний голос (щоб хоч щось звучало), ніж мовчати.
+    return female || uk[0] || cachedVoices.find(v => /female/i.test(v.name)) || cachedVoices[0] || null;
+  }
+
+  function speakAlarm(){
+    if(!voiceToggle.checked) return;
+    try{
+      if(!('speechSynthesis' in window)){
+        msg.textContent = 'Цей браузер не підтримує озвучення (SpeechSynthesis).';
+        return;
+      }
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(ALARM_TEXT);
+      u.lang = 'uk-UA';
+      u.rate = 1.0;
+      const rawVol = parseInt(volSlider.value, 10);
+      u.volume = Math.max(0, Math.min(100, isNaN(rawVol) ? 100 : rawVol)) / 100;
+      const v = pickFemaleVoice();
+      if(v) u.voice = v;
+      u.onerror = ()=>{ console.warn('SpeechSynthesis error'); };
+      window.speechSynthesis.speak(u);
+    }catch(e){ console.warn('speakAlarm failed', e); }
+  }
+
+  function fmtTime(sec){
+    sec = Math.max(0, Math.floor(sec));
+    const m = String(Math.floor(sec/60)).padStart(2,'0');
+    const s = String(sec%60).padStart(2,'0');
+    return m+':'+s;
+  }
+
+  function haversineKm(lat1,lon1,lat2,lon2){
+    const R=6371;
+    const dLat=(lat2-lat1)*Math.PI/180;
+    const dLon=(lon2-lon1)*Math.PI/180;
+    const a=Math.sin(dLat/2)**2+Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLon/2)**2;
+    return R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+  }
+
+  function setDialState(state){
+    dialCard.classList.remove('state-warn','state-alert');
+    liveDot.classList.remove('warn','alert');
+    if(state==='warn'){ dialCard.classList.add('state-warn'); liveDot.classList.add('warn'); }
+    if(state==='alert'){ dialCard.classList.add('state-alert'); liveDot.classList.add('alert'); }
+  }
+
+  function updateThreshMark(){
+    threshMark.textContent = '/ ' + threshInput.value;
+  }
+  threshInput.addEventListener('input', updateThreshMark);
+  updateThreshMark();
+
+  function handlePosition(pos){
+    gpsChip.textContent = 'GPS: активний';
+    gpsChip.style.color = 'var(--green)';
+    liveDot.classList.add('live');
+
+    let speedKmh = 0;
+    const c = pos.coords;
+    const now = pos.timestamp || Date.now();
+
+    if(typeof c.speed === 'number' && c.speed !== null && !isNaN(c.speed) && c.speed >= 0){
+      speedKmh = c.speed * 3.6;
+    } else if(lastPos){
+      const dt = (now - lastPos.t)/1000;
+      if(dt > 0.5){
+        const distKm = haversineKm(lastPos.lat, lastPos.lon, c.latitude, c.longitude);
+        speedKmh = (distKm/dt)*3600;
+      } else {
+        speedKmh = lastPos.lastSpeed || 0;
+      }
+    }
+    lastPos = {lat:c.latitude, lon:c.longitude, t:now, lastSpeed:speedKmh};
+
+    renderSpeed(speedKmh);
+  }
+
+  function renderSpeed(speedKmh){
+    speedKmh = Math.max(0, speedKmh);
+    const threshold = parseFloat(threshInput.value) || 100;
+    const duration = parseFloat(durInput.value) || 45;
+
+    speedNum.textContent = Math.round(speedKmh);
+    if(speedKmh > maxSpeed){ maxSpeed = speedKmh; maxSpeedEl.textContent = Math.round(maxSpeed); }
+
+    const pct = Math.min(100, (speedKmh/threshold)*100);
+    fillBar.style.width = pct + '%';
+
+    const nowT = Date.now();
+
+    if(speedKmh >= threshold){
+      if(overSince === null){
+        overSince = nowT;
+        alarmFired = false;
+      }
+      const elapsed = (nowT - overSince)/1000;
+      timerLabel.textContent = 'Понад поріг';
+      timerVal.textContent = elapsed.toFixed(1) + ' с';
+
+      if(elapsed >= duration){
+        setDialState('alert');
+        if(!alarmFired){
+          alarmFired = true;
+          alertCount++;
+          alertCountEl.textContent = alertCount;
+        }
+        startAlarmSound();
+      } else {
+        setDialState('warn');
+        stopAlarmSound();
+      }
+    } else {
+      overSince = null;
+      alarmFired = false;
+      timerLabel.textContent = 'Понад поріг';
+      timerVal.textContent = '0.0 с';
+      setDialState(speedKmh > threshold*0.8 ? 'warn' : null);
+      stopAlarmSound();
+    }
+  }
+
+  function startAlarmSound(){
+    if(alarmInterval) return;
+    speakAlarm();
+    alarmInterval = setInterval(speakAlarm, 2500);
+  }
+
+  function stopAlarmSound(){
+    if(alarmInterval){ clearInterval(alarmInterval); alarmInterval = null; }
+    try{ window.speechSynthesis.cancel(); }catch(e){}
+  }
+
+  function handleError(err){
+    gpsChip.textContent = 'GPS: помилка';
+    gpsChip.style.color = 'var(--red)';
+    let text = 'Помилка геолокації.';
+    if(err.code === 1) text = 'Доступ до геолокації заборонено. Дозвольте доступ у налаштуваннях браузера.';
+    else if(err.code === 2) text = 'Не вдалося визначити місцезнаходження. Перевірте GPS/інтернет.';
+    else if(err.code === 3) text = 'Тайм-аут визначення місцезнаходження. Спробуйте ще раз на відкритій місцевості.';
+    msg.textContent = text;
+    msg.classList.add('err');
+  }
+
+  function resetTripCounters(){
+    tripStart = Date.now();
+    maxSpeed = 0; alertCount = 0;
+    maxSpeedEl.textContent = '0';
+    alertCountEl.textContent = '0';
+    overSince = null; alarmFired = false;
+    lastPos = null;
+  }
+
+  function startTrackingWeb(){
+    if(!('geolocation' in navigator)){
+      msg.textContent = 'Цей браузер не підтримує геолокацію.';
+      msg.classList.add('err');
+      tracking = false;
+      goBtn.textContent = 'Почати відстеження';
+      goBtn.classList.remove('stop');
+      return;
+    }
+    msg.classList.remove('err');
+    msg.textContent = 'Триває пошук супутникового сигналу… Тримайте вкладку відкритою під час поїздки.';
+
+    watchId = navigator.geolocation.watchPosition(handlePosition, handleError, {
+      enableHighAccuracy: true,
+      maximumAge: 1000,
+      timeout: 15000
+    });
+
+    uiTimer = setInterval(()=>{
+      if(tripStart) tripTimeEl.textContent = fmtTime((Date.now()-tripStart)/1000);
+      if(overSince !== null){
+        const duration = parseFloat(durInput.value)||45;
+        const elapsed = (Date.now()-overSince)/1000;
+        timerVal.textContent = elapsed.toFixed(1)+' с';
+        if(elapsed>=duration) setDialState('alert');
+      }
+    }, 200);
+  }
+
+  function stopTrackingWeb(){
+    if(watchId !== null){ navigator.geolocation.clearWatch(watchId); watchId = null; }
+    if(uiTimer){ clearInterval(uiTimer); uiTimer = null; }
+    stopAlarmSound();
+  }
+
+  function finishStoppedUi(){
+    tracking = false;
+    setDialState(null);
+    liveDot.classList.remove('live');
+    gpsChip.textContent = 'GPS: зупинено';
+    gpsChip.style.color = 'var(--text-lo)';
+    goBtn.textContent = 'Почати відстеження';
+    goBtn.classList.remove('stop');
+    speedNum.textContent = '0';
+    fillBar.style.width = '0%';
+    overSince = null; alarmFired = false;
+    timerVal.textContent = '0.0 с';
+    msg.textContent = 'Відстеження зупинено. Натисніть «Почати», щоб продовжити.';
+  }
+
+  // Мобільні браузери (особливо Safari на iOS) дозволяють запускати
+  // синтез мовлення лише у відповідь на реальний жест користувача.
+  // "Розблоковуємо" рушій одразу під час кліку на «Почати» коротким
+  // майже беззвучним промовлянням — далі спрацьовує і виклик з таймера.
+  function primeSpeech(){
+    try{
+      if(!('speechSynthesis' in window)) return;
+      const u = new SpeechSynthesisUtterance(' ');
+      u.volume = 0.01;
+      window.speechSynthesis.speak(u);
+    }catch(e){}
+  }
+
+  function startTracking(){
+    primeSpeech();
+    tracking = true;
+    resetTripCounters();
+    goBtn.textContent = 'Зупинити відстеження';
+    goBtn.classList.add('stop');
+    threshInput.disabled = false;
+    durInput.disabled = false;
+    startTrackingWeb();
+  }
+
+  function stopTracking(){
+    tracking = false;
+    stopTrackingWeb();
+    finishStoppedUi();
+  }
+
+  goBtn.addEventListener('click', ()=>{
+    if(tracking) stopTracking(); else startTracking();
+  });
+
+})();
+</script>
+</body>
+</html>
